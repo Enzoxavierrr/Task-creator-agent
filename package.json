@@ -1,0 +1,23 @@
+{
+  "name": "task-creator-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agente de IA para gerar tasks e criar issues no GitHub",
+  "main": "dist/app/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/app/main.js",
+    "dev": "tsx src/app/main.ts"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "devDependencies": {
+    "@types/node": "^24.3.0",
+    "tsx": "^4.20.3",
+    "typescript": "^5.9.2"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.1"
+  }
+}
