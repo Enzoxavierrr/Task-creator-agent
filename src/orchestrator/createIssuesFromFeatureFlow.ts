@@ -4,6 +4,7 @@ import { FlowResult, TaskCreationFailure } from "../domain/issue";
 import { FeatureContext, GeneratedTask } from "../domain/task";
 import { GitHubIssueService } from "../services/githubIssueService";
 import { LLMService } from "../services/llmService";
+import { analyzeRepositoryContext } from "../services/repositoryContextService";
 import { TaskValidationService } from "../services/taskValidationService";
 import { logger } from "../utils/logger";
 
@@ -13,6 +14,7 @@ export interface CreateIssuesFlowInput {
   readmePath?: string;
   readmeUrl?: string;
   projectName?: string;
+  projectRootPath?: string;
   stack: string[];
   constraints: string[];
   deadline?: string;
@@ -27,6 +29,33 @@ export interface CreateIssuesFlowInput {
   githubProjectOwner?: string;
   githubProjectOwnerType?: "user" | "organization";
   dryRun: boolean;
+}
+
+function normalizeTitle(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isLikelyDuplicateTitle(currentTitle: string, existingTitle: string): boolean {
+  if (!currentTitle || !existingTitle) {
+    return false;
+  }
+
+  if (currentTitle === existingTitle) {
+    return true;
+  }
+
+  const shortest = Math.min(currentTitle.length, existingTitle.length);
+  if (shortest < 24) {
+    return false;
+  }
+
+  return currentTitle.includes(existingTitle) || existingTitle.includes(currentTitle);
 }
 
 async function readReadme(readmePath?: string, readmeUrl?: string): Promise<string> {
@@ -69,13 +98,31 @@ export class CreateIssuesFromFeatureFlow {
   ) {}
 
   async run(input: CreateIssuesFlowInput): Promise<FlowResult> {
-    const readmeContent = await readReadme(input.readmePath, input.readmeUrl);
+    const [readmeContent, repositoryAnalysis] = await Promise.all([
+      readReadme(input.readmePath, input.readmeUrl),
+      analyzeRepositoryContext({ projectRootPath: input.projectRootPath ?? "." })
+    ]);
+
+    let existingIssueTitles: string[] = [];
+    if (this.githubIssueService) {
+      try {
+        const existingIssues = await this.githubIssueService.listIssues(input.repository, "open", 100);
+        existingIssueTitles = existingIssues.map((issue) => issue.title).filter((title) => title.trim().length > 0);
+        logger.info(`Issues existentes carregadas para validação anti-duplicidade: ${existingIssueTitles.length}`);
+      } catch (error) {
+        logger.warn("Não foi possível carregar issues existentes. Seguindo sem contexto de duplicidade remota.", error);
+      }
+    }
+
+    const promptIssueTitles = existingIssueTitles.slice(0, 80);
 
     const context: FeatureContext = {
       project_name: input.projectName,
       feature_description: input.featureDescription,
       repository: input.repository,
       readme_content: readmeContent,
+      repository_analysis: repositoryAnalysis,
+      existing_issue_titles: promptIssueTitles,
       context: {
         stack: input.stack,
         constraints: input.constraints,
@@ -95,7 +142,27 @@ export class CreateIssuesFromFeatureFlow {
     const rawTasks = await this.llmService.decomposeFeature(context);
 
     logger.info("Validando e normalizando tasks...");
-    const tasks = this.taskValidationService.validateAndNormalize(rawTasks);
+    const validatedTasks = this.taskValidationService.validateAndNormalize(rawTasks);
+
+    const normalizedExistingTitles = existingIssueTitles.map(normalizeTitle);
+    const duplicatedTaskTitles: string[] = [];
+    const tasks = validatedTasks.filter((task) => {
+      const normalizedTaskTitle = normalizeTitle(task.title);
+      const duplicated = normalizedExistingTitles.some((existingTitle) =>
+        isLikelyDuplicateTitle(normalizedTaskTitle, existingTitle)
+      );
+
+      if (duplicated) {
+        duplicatedTaskTitles.push(task.title);
+        return false;
+      }
+
+      return true;
+    });
+
+    if (duplicatedTaskTitles.length > 0) {
+      logger.warn(`Tasks duplicadas detectadas e removidas: ${duplicatedTaskTitles.length}`, duplicatedTaskTitles);
+    }
 
     if (input.dryRun) {
       await savePreview(tasks);
@@ -103,6 +170,8 @@ export class CreateIssuesFromFeatureFlow {
       return {
         repository: input.repository,
         tasksGenerated: tasks.length,
+        duplicatedTasksSkipped: duplicatedTaskTitles.length,
+        duplicatedTaskTitles,
         issuesCreated: [],
         failures: [],
         dryRun: true,
@@ -154,6 +223,8 @@ export class CreateIssuesFromFeatureFlow {
     return {
       repository: input.repository,
       tasksGenerated: tasks.length,
+      duplicatedTasksSkipped: duplicatedTaskTitles.length,
+      duplicatedTaskTitles,
       issuesCreated,
       failures,
       dryRun: false,

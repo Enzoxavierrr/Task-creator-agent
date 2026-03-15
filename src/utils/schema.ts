@@ -32,6 +32,16 @@ function normalizeStringArray(value: unknown): string[] {
   return value.filter(isNonEmptyString).map((item) => item.trim());
 }
 
+function buildDefaultImplementationSteps(title: string): string[] {
+  return [
+    `Analisar o contexto técnico e critérios da task '${title}'.`,
+    "Definir abordagem de implementação e decompor em alterações pequenas.",
+    "Implementar incrementalmente seguindo os padrões do projeto.",
+    "Validar com testes manuais/técnicos e revisar edge cases.",
+    "Atualizar documentação e registrar pendências para próxima iteração."
+  ];
+}
+
 export function validateAndNormalizeTask(input: unknown): GeneratedTask {
   if (typeof input !== "object" || input === null) {
     throw new Error("Task inválida: objeto esperado.");
@@ -51,6 +61,10 @@ export function validateAndNormalizeTask(input: unknown): GeneratedTask {
     ? record.description.trim()
     : `Executar a implementação da tarefa '${record.title.trim()}' considerando padrões do projeto e validação básica.`;
 
+  const implementationSteps = normalizeStringArray(record.implementation_steps);
+  const safeImplementationSteps =
+    implementationSteps.length >= 4 ? implementationSteps : buildDefaultImplementationSteps(record.title.trim());
+
   const acceptanceCriteria = normalizeStringArray(record.acceptance_criteria);
   const safeAcceptanceCriteria =
     acceptanceCriteria.length > 0
@@ -66,6 +80,7 @@ export function validateAndNormalizeTask(input: unknown): GeneratedTask {
     title: record.title.trim(),
     summary: safeSummary,
     description: safeDescription,
+    implementation_steps: safeImplementationSteps,
     acceptance_criteria: safeAcceptanceCriteria,
     priority: normalizePriority(record.priority),
     estimate_points: normalizeEstimate(record.estimate_points),

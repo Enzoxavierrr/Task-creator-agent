@@ -1,6 +1,8 @@
 import "dotenv/config";
+import { createInterface } from "node:readline/promises";
+import { stdin as input, stdout as output } from "node:process";
 import { CreateIssuesFromFeatureFlow } from "../orchestrator/createIssuesFromFeatureFlow";
-import { getGitHubIssueServiceFromEnv } from "../services/githubIssueService";
+import { getGitHubIssueServiceFromEnv, GitHubIssueService } from "../services/githubIssueService";
 import { getLLMServiceFromEnv } from "../services/llmService";
 import { TaskValidationService } from "../services/taskValidationService";
 import { logger } from "../utils/logger";
@@ -79,6 +81,29 @@ function getPriorityFocus(args: ArgsMap): "backend" | "frontend" | "infra" | "fu
   return "fullstack";
 }
 
+async function askMaxTasksIfNeeded(args: ArgsMap): Promise<number> {
+  const existingValue = getOptionalString(args, "max-tasks");
+  if (existingValue) {
+    const parsed = Number(existingValue);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed);
+    }
+    throw new Error("Parâmetro --max-tasks inválido. Informe um número inteiro positivo.");
+  }
+
+  const rl = createInterface({ input, output });
+  try {
+    const answer = await rl.question("Quantas tasks você quer criar? ");
+    const parsed = Number(answer.trim());
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      throw new Error("Quantidade de tasks inválida. Informe um número inteiro positivo.");
+    }
+    return Math.floor(parsed);
+  } finally {
+    rl.close();
+  }
+}
+
 function printUsage(): void {
   console.log(`
 Uso:
@@ -89,6 +114,7 @@ Uso:
     --out-of-scope "Fora de escopo" \
     --priority-focus fullstack \
     [--readme README.md] \
+    [--project-root .] \
     [--readme-url https://raw.githubusercontent.com/owner/repo/main/README.md] \
     [--stack "Node.js,TypeScript"] \
     [--constraints "LGPD,orçamento"] \
@@ -103,6 +129,7 @@ Uso:
 Notas:
   - Por padrão o fluxo roda em dry-run.
   - Para publicar issues, use --dry-run false --approve true.
+  - Se --max-tasks não for informado, a CLI pergunta interativamente.
 `);
 }
 
@@ -125,8 +152,17 @@ async function main(): Promise<void> {
   const featureDescription = getRequiredString(args, "feature");
   const mvpScope = getRequiredString(args, "mvp-scope");
   const outOfScope = getRequiredString(args, "out-of-scope");
+  const maxTasks = await askMaxTasksIfNeeded(args);
 
-  const githubService = dryRun ? undefined : getGitHubIssueServiceFromEnv();
+  let githubService: GitHubIssueService | undefined;
+  try {
+    githubService = getGitHubIssueServiceFromEnv();
+  } catch (error) {
+    if (!dryRun) {
+      throw error;
+    }
+    logger.warn("GITHUB_TOKEN não definido para dry-run. O agente seguirá sem validação remota de issues existentes.");
+  }
 
   const flow = new CreateIssuesFromFeatureFlow(getLLMServiceFromEnv(), new TaskValidationService(), githubService);
 
@@ -136,6 +172,7 @@ async function main(): Promise<void> {
     readmePath: getOptionalString(args, "readme") ?? "README.md",
     readmeUrl: getOptionalString(args, "readme-url"),
     projectName: getOptionalString(args, "project-name"),
+    projectRootPath: getOptionalString(args, "project-root") ?? ".",
     stack: getStringList(args, "stack"),
     constraints: getStringList(args, "constraints"),
     deadline: getOptionalString(args, "deadline"),
@@ -150,7 +187,7 @@ async function main(): Promise<void> {
         : getOptionalString(args, "github-project-owner-type") === "organization"
           ? "organization"
           : undefined,
-    maxTasks: Number(getOptionalString(args, "max-tasks") ?? "12"),
+    maxTasks,
     language: getOptionalString(args, "language") ?? "pt-BR",
     createSubtasksStyle: getBoolean(args, "subtasks", true),
     mvpScope,
@@ -162,12 +199,20 @@ async function main(): Promise<void> {
   logger.info("Execução concluída", {
     repository: result.repository,
     tasksGenerated: result.tasksGenerated,
+    duplicatedTasksSkipped: result.duplicatedTasksSkipped,
     issuesCreated: result.issuesCreated.length,
     failures: result.failures.length,
     dryRun: result.dryRun
   });
 
   if (result.dryRun) {
+    if (result.duplicatedTasksSkipped > 0) {
+      console.log(`\nTasks duplicadas removidas por comparação com issues existentes: ${result.duplicatedTasksSkipped}`);
+      result.duplicatedTaskTitles.forEach((title) => {
+        console.log(`- ${title}`);
+      });
+    }
+
     console.log("\nPrévia de tasks (dry-run):");
     result.previewTasks.forEach((task, index) => {
       console.log(`${index + 1}. ${task.title} [${task.priority}]`);
@@ -187,6 +232,13 @@ async function main(): Promise<void> {
     console.log("\nFalhas:");
     result.failures.forEach((failure) => {
       console.log(`- ${failure.taskTitle}: ${failure.reason}`);
+    });
+  }
+
+  if (result.duplicatedTasksSkipped > 0) {
+    console.log(`\nTasks não criadas por duplicidade: ${result.duplicatedTasksSkipped}`);
+    result.duplicatedTaskTitles.forEach((title) => {
+      console.log(`- ${title}`);
     });
   }
 }

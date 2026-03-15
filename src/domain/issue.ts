@@ -16,6 +16,8 @@ export interface TaskCreationFailure {
 export interface FlowResult {
   repository: string;
   tasksGenerated: number;
+  duplicatedTasksSkipped: number;
+  duplicatedTaskTitles: string[];
   issuesCreated: CreatedIssue[];
   failures: TaskCreationFailure[];
   dryRun: boolean;

@@ -8,6 +8,7 @@ export interface GeneratedTask {
   title: string;
   summary: string;
   description: string;
+  implementation_steps: string[];
   acceptance_criteria: string[];
   priority: TaskPriority;
   estimate_points: EstimatePoints;
@@ -22,6 +23,8 @@ export interface FeatureContext {
   feature_description: string;
   repository: string;
   readme_content: string;
+  repository_analysis: string;
+  existing_issue_titles: string[];
   context: {
     stack: string[];
     constraints: string[];

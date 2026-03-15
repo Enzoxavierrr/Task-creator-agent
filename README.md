@@ -19,9 +19,13 @@ Fluxo principal:
 
 1. Entrada pela CLI (`src/app/main.ts`).
 2. Orquestrador (`src/orchestrator/createIssuesFromFeatureFlow.ts`) coordena tudo.
-3. Serviço de LLM (`src/services/llmService.ts`) gera tarefas em JSON.
-4. Validação/normalização (`src/services/taskValidationService.ts` + `src/utils/schema.ts`).
-5. Publicação de issues e inclusão no kanban (`src/services/githubIssueService.ts`).
+3. Serviço de contexto (`src/services/repositoryContextService.ts`) analisa a estrutura do projeto local e arquivos-chave.
+4. Serviço de LLM (`src/services/llmService.ts`) gera tarefas em JSON.
+5. Serviço de GitHub também busca issues existentes para anti-duplicidade (`src/services/githubIssueService.ts`).
+6. Validação/normalização (`src/services/taskValidationService.ts` + `src/utils/schema.ts`).
+7. Publicação de issues e inclusão no kanban (`src/services/githubIssueService.ts`).
+
+Cada task inclui `implementation_steps` (passo a passo em ordem de execução) e esse roteiro é publicado no corpo da issue.
 
 Estrutura:
 
@@ -85,6 +89,7 @@ Não cria issues no GitHub. Gera apenas a prévia local (`.task-agent-preview.js
 npm run dev -- \
   --repo owner/repo \
   --readme-url "https://raw.githubusercontent.com/owner/repo/main/README.md" \
+  --project-root "/caminho/do/projeto" \
   --feature "Quebre o projeto em tasks técnicas pequenas" \
   --mvp-scope "Escopo do MVP" \
   --out-of-scope "Fora de escopo" \
@@ -172,13 +177,22 @@ npm run dev -- --help
 - `--priority-focus`: `backend|frontend|infra|fullstack`
 - `--readme`: caminho local do README (default `README.md`)
 - `--readme-url`: URL remota do README (prioridade sobre `--readme`)
-- `--max-tasks`: quantidade máxima de tasks (default `12`)
+- `--project-root`: caminho do projeto local para análise estrutural (default `.`)
+- `--max-tasks`: quantidade máxima de tasks (se não informado, a CLI pergunta)
 - `--dry-run`: `true|false` (default `true`)
 - `--approve`: obrigatório com `--dry-run false`
 - `--github-project-id`: ID do Project V2
 - `--github-project-number`: número do Project V2
 - `--github-project-owner`: owner do project
 - `--github-project-owner-type`: `user|organization`
+
+## Qualidade das tasks geradas
+
+- O agente exige `implementation_steps` por task (4 a 8 passos objetivos).
+- Se o LLM retornar task incompleta, o validador injeta um passo a passo padrão para evitar issue vaga.
+- O body da issue no GitHub exibe esse roteiro em seção dedicada para orientar execução.
+- O agente analisa o projeto local (estrutura + arquivos-chave) para ganhar contexto antes de gerar tasks.
+- O agente lê issues já existentes (quando há `GITHUB_TOKEN`) e remove tasks duplicadas antes do `dry-run` e da criação real.
 
 ## Troubleshooting rápido
 

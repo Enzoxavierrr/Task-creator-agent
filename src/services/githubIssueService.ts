@@ -14,8 +14,15 @@ interface GraphQLResponse<T> {
   errors?: Array<{ message: string }>;
 }
 
+export interface ExistingIssueSummary {
+  number: number;
+  title: string;
+  state: "open" | "closed";
+}
+
 function buildIssueBody(task: GeneratedTask): string {
   const acceptance = task.acceptance_criteria.map((criterion) => `- ${criterion}`).join("\n");
+  const implementationSteps = task.implementation_steps.map((step, index) => `${index + 1}. ${step}`).join("\n");
   const dependencies = task.dependencies.length > 0 ? task.dependencies.map((item) => `- ${item}`).join("\n") : "- Nenhuma";
 
   return `## 📌 Contexto
@@ -23,6 +30,9 @@ ${task.summary}
 
 ## 🛠️ Descrição Técnica
 ${task.description}
+
+## 🧭 Passo a Passo de Implementação
+${implementationSteps}
 
 ## ✅ Critérios de Aceite
 ${acceptance}
@@ -169,6 +179,57 @@ export class GitHubIssueService {
       nodeId: result.node_id,
       addedToProject: false
     };
+  }
+
+  async listIssues(repository: string, state: "open" | "all" = "open", perPage = 100): Promise<ExistingIssueSummary[]> {
+    const [owner, repo] = repository.split("/");
+
+    if (!owner || !repo) {
+      throw new Error(`Repositório inválido: '${repository}'. Use formato owner/repo.`);
+    }
+
+    const response = await withRetry(
+      async () => {
+        const url = new URL(`${this.config.apiBaseUrl}/repos/${owner}/${repo}/issues`);
+        url.searchParams.set("state", state);
+        url.searchParams.set("per_page", String(perPage));
+        url.searchParams.set("sort", "updated");
+        url.searchParams.set("direction", "desc");
+
+        const result = await fetch(url, {
+          method: "GET",
+          headers: {
+            Authorization: `Bearer ${this.config.token}`,
+            Accept: "application/vnd.github+json"
+          }
+        });
+
+        if (!result.ok) {
+          const errorBody = await result.text();
+          throw new Error(`Falha ao listar issues (${result.status}): ${errorBody}`);
+        }
+
+        return (await result.json()) as Array<{
+          number: number;
+          title: string;
+          state: "open" | "closed";
+          pull_request?: unknown;
+        }>;
+      },
+      {
+        retries: 2,
+        baseDelayMs: 500,
+        maxDelayMs: 2000
+      }
+    );
+
+    return response
+      .filter((issue) => issue.pull_request === undefined)
+      .map((issue) => ({
+        number: issue.number,
+        title: issue.title,
+        state: issue.state
+      }));
   }
 }
 
